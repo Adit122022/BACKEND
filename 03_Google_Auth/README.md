@@ -1,98 +1,88 @@
-﻿# Google Authentication with Express, Passport, MongoDB, and React
+﻿# Google sign-in — working notes
 
-This guide explains how to add Google sign-in to an existing application or create a new Google-authenticated project. The examples in this folder use Node.js, Express, Passport's Google OAuth 2.0 strategy, MongoDB/Mongoose, JWTs, and React/Vite.
+These notes show how I think about adding **Sign in with Google** to an Express app, and how the examples in this folder fit together. The backend is the important part: Google confirms a person's identity, then **our app** finds or creates its own user and decides what that user can do.
 
-> Google sign-in answers **who the user is** (OpenID Connect). It does not automatically give your app permission to use Gmail, Drive, or other Google APIs. Request those API scopes separately only when you need them.
+Examples here use Express, Passport, MongoDB/Mongoose, JWTs, and React/Vite. You can use the same flow with a different database or frontend.
 
-## Contents
+## The flow to keep in your head
 
-- [What happens during sign-in](#what-happens-during-sign-in)
-- [Choose a session or JWT](#choose-a-session-or-jwt)
-- [Create Google OAuth credentials](#create-google-oauth-credentials)
-- [Option A: add Google sign-in to an existing project](#option-a-add-google-sign-in-to-an-existing-project)
-- [Option B: create a new project](#option-b-create-a-new-project)
-- [Frontend integration](#frontend-integration)
-- [Run this repository's example](#run-this-repositorys-example)
-- [Production checklist](#production-checklist)
-- [Troubleshooting](#troubleshooting)
-- [Concept glossary](#concept-glossary)
+```text
+React button
+  -> GET backend /auth/google
+  -> Google sign-in and consent
+  -> GET backend /auth/google/callback
+  -> find/create our user
+  -> create our app session or token
+  -> send browser back to React
+```
 
-## What happens during sign-in
+The callback belongs to the **backend**, even when React is hosted separately. Google redirects the browser there after sign-in. The frontend origin and backend callback are different settings in Google Cloud.
 
-1. The browser navigates to your backend's `/auth/google` endpoint.
-2. Passport redirects the browser to Google's authorization page with your client ID, callback URL, and requested identity scopes (`openid`, `profile`, and `email`).
-3. The user signs in and approves the request. Google redirects to the **backend callback URL** registered in Google Cloud.
-4. Passport validates the OAuth response and supplies the Google profile to your verify callback.
-5. Your app finds or creates its own user record. Use Google's stable account `sub`/profile ID as the provider ID; email is a profile attribute and can change.
-6. Your app creates its own session or application token, then redirects or responds to the frontend.
-7. Later API requests authenticate using your app's session cookie or app-issued access token. Do not use Google's access token as your app's login token.
+Google sign-in is for identity. It does not give the app Gmail or Drive access. For basic sign-in, ask for `openid`, `email`, and `profile` only.
 
-The redirect URI is a backend endpoint even when the UI is a separate React app. It must match the URI registered in Google Cloud exactly, including scheme, host, port, path, and trailing slash.
+## First: set up Google Cloud
 
-## Choose a session or JWT
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or choose a project.
+2. Configure the Google Auth Platform consent/branding and audience. Add test accounts if the app is in external testing.
+3. Create an OAuth client of type **Web application**.
+4. Add the frontend origin under **Authorized JavaScript origins** when needed. For this Vite example: `http://localhost:5173`. Origins have no path.
+5. Add the backend callback under **Authorized redirect URIs**: `http://localhost:5000/auth/google/callback`.
+6. Save the client ID and secret. Put both in the backend environment; the secret must never be sent to React or committed to Git.
 
-Pick one application authentication model and use it consistently.
+A redirect URI must match exactly: scheme, host, port, path, and trailing slash. If the app is deployed, use HTTPS and add the production origin and callback too. Console labels move over time, so use Google's current console prompts if the screens differ.
 
-### Server session (often simplest for a browser app)
+References: [Google's web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) · [OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect)
 
-Express stores session state server-side and sends the browser a session ID in a cookie. Configure `HttpOnly`, `Secure` (on HTTPS), and an appropriate `SameSite` policy; use a persistent session store in production rather than Express's in-memory store. Protect state-changing requests against CSRF. This avoids storing bearer tokens in browser JavaScript storage.
+## Decide how your app remembers a login
 
-### JWT bearer token
+Google authenticates the user; your app still needs to remember that login on later requests. Pick one approach.
 
-Your backend issues a **short-lived app JWT** after it has authenticated the Google user. The frontend sends it as `Authorization: Bearer <token>`. Define expiry, validate signature and expiry on every protected route, and plan revocation/refresh behavior. Avoid putting tokens in query strings: URLs can leak into browser history, server logs, analytics, and referrer headers. Prefer a secure `HttpOnly` cookie or a one-time exchange code that the frontend redeems over HTTPS.
+### Session cookie
 
-The example project currently returns a JWT in a `?token=` redirect and stores it in `localStorage`; this is suitable only as a learning demonstration and should be replaced for a real deployment.
+Express keeps the login session and sends the browser a cookie with a session ID. This is usually a comfortable choice for a browser app. In production, use a persistent session store, an `HttpOnly` and `Secure` cookie, a suitable `SameSite` setting, and CSRF protection for state-changing requests.
 
-## Create Google OAuth credentials
+### App JWT
 
-1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create or select a Cloud project for the application.
-2. Configure the OAuth consent/Google Auth Platform branding and audience settings. Provide the application name, support email, and developer contact details. Choose the audience appropriate to the app (internal Workspace users or external users). While an external app is in testing, add the accounts that need to test it.
-3. Create an OAuth client with application type **Web application**.
-4. Configure **Authorized JavaScript origins** for browser origins where applicable, such as `http://localhost:5173` in local Vite development and your production frontend origin. Origins have no path.
-5. Configure **Authorized redirect URIs** for the backend callback, for example `http://localhost:5000/auth/google/callback` and `https://api.example.com/auth/google/callback`. These are full URLs and must exactly match your server callback.
-6. Save the client ID and client secret. Keep the secret on the server only. Never put it in React/Vite variables, commit it, or expose it in client-side code.
-7. For production, use HTTPS and complete any Google verification or publishing requirements that apply to your app and requested scopes. Basic identity scopes are `openid`, `email`, and `profile`.
+After Google sign-in, the backend creates its **own short-lived JWT**. Protected API calls send it as `Authorization: Bearer <token>`. Verify it on every request and decide how logout, expiry, and revocation work.
 
-Google's console labels may move as the Google Auth Platform evolves; follow the current console prompts. See Google's [web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [OpenID Connect guide](https://developers.google.com/identity/openid-connect/openid-connect).
+Don't treat Google's access token as your app's login token. Don't put an app token in a URL in a real deployment: URLs can end up in browser history, logs, and referrer data. Prefer a secure cookie or a one-time code exchange.
 
-## Option A: add Google sign-in to an existing project
+The examples demonstrate JWTs because they're useful for learning. The MERN example puts the token in a query string and stores it in `localStorage`; change that before using this pattern for a real app.
 
-### 1. Identify the boundaries
+## Add sign-in to an existing app
 
-You need a backend callback URL, a frontend origin, a user model, a chosen session/JWT strategy, and a post-login destination. Keep the backend responsible for OAuth client secrets and user creation. Do not start a second user system if your app already has one; link Google identity to the existing account model.
+Work through these in order. Keep your current routes, database, and user model; add Google as another way to authenticate those users.
 
-### 2. Install the backend dependencies
+### 1. Install what is missing
 
-From the backend directory (skip packages you already use):
+Run in the backend folder. Skip packages already present:
 
 ```bash
 npm install passport passport-google-oauth20 dotenv
-# If your app issues JWTs:
-npm install jsonwebtoken
-# If your app stores users in MongoDB:
-npm install mongoose
+npm install jsonwebtoken   # only if using JWTs
+npm install mongoose      # only if using MongoDB
 ```
 
-Keep the existing Express app, middleware, routes, and database connection. Add the Passport strategy once during server startup, before mounting auth routes.
+Load `.env` before Passport is configured, configure the strategy once at startup, then mount the auth router.
 
-### 3. Add server environment variables
-
-Add to the backend `.env` file (not the frontend `.env`):
+### 2. Add backend environment values
 
 ```env
 GOOGLE_CLIENT_ID=your-web-client-id
 GOOGLE_CLIENT_SECRET=your-web-client-secret
 GOOGLE_CALLBACK_URL=http://localhost:5000/auth/google/callback
 FRONTEND_URL=http://localhost:5173
-JWT_SECRET=replace-with-a-long-random-secret
+JWT_SECRET=use-a-long-random-secret
 MONGO_URI=mongodb://127.0.0.1:27017/your_database
 ```
 
-Use the same callback URL in the Google Cloud client settings. Generate a separate strong secret for the app's JWT/session. Add `.env` to `.gitignore`; provide production values through the hosting provider's secret manager.
+These go in the **backend** `.env`. Add `.env` to `.gitignore`. `VITE_` variables are exposed to frontend code, so never put a client secret or signing secret there. Production secrets belong in your hosting provider's secret store.
 
-### 4. Extend the user model
+### 3. Store Google's ID on your user
 
-Store a provider identity and enforce uniqueness. For this Passport strategy, `profile.id` is Google's stable subject identifier:
+Passport gives the verify callback a Google profile. `profile.id` is Google's stable account identifier (`sub` in OIDC). Save it; don't use email as the permanent identity key because an email address can change.
+
+A simple Mongoose shape:
 
 ```js
 const userSchema = new mongoose.Schema({
@@ -104,11 +94,11 @@ const userSchema = new mongoose.Schema({
 });
 ```
 
-If users can sign in with passwords too, make the password optional and design an explicit account-linking flow. Do not silently link accounts based only on an unverified email. Handle duplicate key errors and users who deny consent. For other identity providers, store provider and provider subject together (for example `{ provider: "google", subject: profile.id }`).
+If password login already exists, don't replace that user model. Add a provider identity to it and define how accounts are linked. In particular, don't silently join accounts just because the email strings match. Handle duplicate-key errors when two sign-ins race to create the same user.
 
-### 5. Configure Passport
+### 4. Configure Passport to find or create the user
 
-Create a strategy module such as `src/config/passport.js`:
+For a JWT-based app, Passport does not need to keep a login session. This example uses the CommonJS style already used by this repository:
 
 ```js
 const passport = require("passport");
@@ -144,11 +134,11 @@ passport.use(new GoogleStrategy(
 ));
 ```
 
-This guide uses Passport without persistent Passport sessions (`session: false`) and lets the application issue its own JWT. If choosing server sessions instead, configure `serializeUser`/`deserializeUser`, a persistent session store, `passport.session()`, and secure cookie settings.
+The callback's job is to return your app's user, not to make authorization decisions based on a Google profile. If you choose sessions instead, configure Passport serialization/deserialization and a persistent session store; don't copy the JWT setup as well.
 
-### 6. Add auth routes
+### 5. Add the two auth routes
 
-Mount these routes under `/auth`. The success handler should issue your app's session/token or redirect using a safe, configured frontend URL. Never accept an arbitrary redirect destination from an unvalidated query parameter.
+Mount this router at `/auth`. The first route starts the redirect; the callback route is where Passport returns the authenticated app user.
 
 ```js
 const router = require("express").Router();
@@ -160,14 +150,18 @@ router.get("/google", passport.authenticate("google", {
 }));
 
 router.get("/google/callback",
-  passport.authenticate("google", { session: false, failureRedirect: "/login?error=google" }),
+  passport.authenticate("google", {
+    session: false,
+    failureRedirect: "/login?error=google",
+  }),
   (req, res) => {
     const appToken = jwt.sign(
       { sub: req.user.id },
       process.env.JWT_SECRET,
-      { expiresIn: "15m", issuer: "your-app" }
+      { expiresIn: "15m", issuer: "my-app" }
     );
-    // Demonstration only. Prefer a secure cookie or a one-time exchange code.
+
+    // Learning example only; use a cookie or one-time exchange in production.
     res.redirect(`${process.env.FRONTEND_URL}/auth/complete?token=${encodeURIComponent(appToken)}`);
   }
 );
@@ -175,25 +169,36 @@ router.get("/google/callback",
 module.exports = router;
 ```
 
-This abbreviated redirect demonstrates the hand-off only; production should avoid the query-string token as described above. If session-based, the callback can establish the session and redirect without creating a JWT. Add logout and account deletion behavior that clears your app's session/token; revoking Google consent is a separate operation and is needed only if the app retained Google API authorization.
+Mount the strategy before the routes:
 
-### 7. Protect API routes
+```js
+require("./src/config/passport");
+app.use("/auth", require("./src/routes/auth"));
+```
 
-For JWT mode, verify the app token on each request, check that the user still exists, and return `401` on missing/invalid/expired credentials. For session mode, use the session identity. Authorization is separate: a valid login does not make someone an admin. Do not allow the client to set privileged roles. Never log tokens, authorization codes, client secrets, or full authentication profiles.
+Keep the frontend destination in configuration. Don't let a request parameter choose an arbitrary redirect URL.
 
-### 8. Connect frontend login
+### 6. Start login from React
 
-Use a full browser navigation to the backend login endpoint; OAuth redirects should not be made using `fetch`/Axios:
+OAuth is a browser redirect, so use navigation rather than `fetch` or Axios:
 
 ```js
 window.location.assign(`${import.meta.env.VITE_API_URL}/auth/google`);
 ```
 
-The frontend can use a normal link or button to trigger that navigation. Set `VITE_API_URL` to the backend base URL (Vite-exposed variables are public). On completion, consume the chosen session or token hand-off, then load the current-user endpoint and handle cancellation/errors. Restrict CORS to the frontend origin when using cross-origin API calls. For cookies, configure `credentials: true` in both Express CORS and browser requests, and choose compatible `SameSite`/`Secure` settings.
+For local development, the frontend `.env.local` can contain:
 
-## Option B: create a new project
+```env
+VITE_API_URL=http://localhost:5000
+```
 
-The following is a minimal setup sequence. Choose CommonJS or ES modules consistently across the backend; the code in this repository's backend uses CommonJS.
+After login, fetch your own `/api/user/me` endpoint to populate the UI. React route guards are helpful for navigation, but the backend must check authentication and permissions on every protected API endpoint. A valid login does not make a user an admin.
+
+If using cookies across frontend/API origins, configure the exact CORS origin and credentials on both server and browser. Cookie `SameSite` and `Secure` settings must fit the deployed domains and HTTPS setup.
+
+## Starting from an empty folder
+
+If you don't have an app yet, create the backend first, then add a frontend if needed:
 
 ```bash
 mkdir google-auth-app
@@ -204,7 +209,9 @@ npm init -y
 npm install express dotenv passport passport-google-oauth20 mongoose jsonwebtoken cors helmet
 ```
 
-Create `backend/server.js`, a user model, Passport config, auth routes, and auth middleware using [Option A](#option-a-add-google-sign-in-to-an-existing-project). At minimum, the server should load `.env`, connect to MongoDB, configure CORS/security middleware, load the Passport strategy, mount `/auth`, mount protected `/api` routes, and listen on the configured port. Create a frontend separately if required:
+Create a server, user model, Passport config, auth routes, and auth middleware using the steps above. The server should load environment variables, connect to MongoDB, configure CORS/security middleware, load Passport, mount `/auth` and protected API routes, then listen on the configured port.
+
+To add React/Vite:
 
 ```bash
 cd ..
@@ -213,47 +220,38 @@ cd frontend
 npm install
 ```
 
-Add `VITE_API_URL=http://localhost:5000` in `frontend/.env.local` and use the frontend integration snippet above. Register the backend callback and frontend origin in the Google OAuth client. Add `.env*`, `node_modules/`, build outputs, and local database files to `.gitignore`. Create independent development and production OAuth clients/redirect URLs where practical.
+Set `VITE_API_URL=http://localhost:5000` in `frontend/.env.local`, add the backend callback and frontend origin in Google Cloud, and add `.env*`, `node_modules/`, and build output to `.gitignore`.
 
-### Suggested layout
+A useful starting layout:
 
 ```text
 google-auth-app/
   backend/
-    src/
-      config/passport.js
-      middleware/requireAuth.js
-      models/User.js
-      routes/auth.js
-      routes/user.js
+    src/config/passport.js
+    src/middleware/requireAuth.js
+    src/models/User.js
+    src/routes/auth.js
+    src/routes/user.js
     server.js
-    .env                 # local only; never commit
+    .env                 # local secrets; never commit
   frontend/
-    src/
-      components/GoogleLoginButton.jsx
-      pages/Login.jsx
+    src/pages/Login.jsx
     .env.local           # public API URL only
 ```
 
-## Frontend integration
+## Run the examples in this folder
 
-A successful authentication should result in a stable app identity, not a Google profile blob being trusted by the browser. Fetch `/api/user/me` after login to populate the UI. On logout, clear the app session or token and client-side user state. Protected React routes improve navigation but are not security boundaries: enforce authentication and roles on every backend endpoint as well.
+### `intro` — smallest demo
 
-For cookie authentication, the frontend and API must use credentials and the server must set explicit allowed origins. For bearer-token authentication, attach the app-issued token to API requests, handle `401` by returning to sign-in, and avoid persisting sensitive tokens in `localStorage` when a secure cookie-based design is feasible.
-
-## Run this repository's example
-
-### Minimal intro example
-
-`intro/app.js` runs an Express server on port `3000`. Create `03_Google_Auth/intro/.env`:
+This starts on port `3000` and returns a JWT as JSON. Create `03_Google_Auth/intro/.env`:
 
 ```env
 GOOGLE_CLIENT_ID=your-client-id
 GOOGLE_CLIENT_SECRET=your-client-secret
-JWT_SECRET=a-long-random-secret
+JWT_SECRET=use-a-long-random-secret
 ```
 
-Set the Google redirect URI to `http://localhost:3000/auth/google/callback`, then:
+Register `http://localhost:3000/auth/google/callback` as the redirect URI, then:
 
 ```bash
 cd 03_Google_Auth/intro
@@ -261,9 +259,9 @@ npm install
 node app.js
 ```
 
-The callback responds with a JSON JWT. This is a backend learning example, not a complete user persistence or frontend login flow.
+It doesn't save users or include a frontend; it is just the shortest view of the Passport flow.
 
-### MERN project example
+### `project` — MERN demo
 
 Create `03_Google_Auth/project/backend/.env`:
 
@@ -273,12 +271,12 @@ MONGO_URI=mongodb://127.0.0.1:27017/devhub
 GOOGLE_CLIENT_ID=your-client-id
 GOOGLE_CLIENT_SECRET=your-client-secret
 GOOGLE_CALLBACK_URL=http://localhost:5000/auth/google/callback
-JWT_SECRET=a-long-random-secret
-SESSION_SECRET=a-different-long-random-secret
+JWT_SECRET=use-a-long-random-secret
+SESSION_SECRET=use-a-different-long-random-secret
 FRONTEND_URL=http://localhost:5173
 ```
 
-Register the callback URI in Google Cloud. Install and start the backend and frontend in separate terminals:
+Register the callback URI, make sure MongoDB is running, then use two terminals:
 
 ```bash
 cd 03_Google_Auth/project/backend
@@ -292,70 +290,58 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. The frontend currently sends the browser to `http://localhost:5000/auth/google` and expects the callback to return to `/login?token=...`.
+Open `http://localhost:5173` and try the Google button.
 
-### Current example limitations to fix
+### Things to fix in the MERN demo
 
-The project is a teaching starter and needs these changes before it will work consistently or be production-ready:
+These are useful learning points because the files currently don't agree with one another:
 
-- `src/config/passport.js` looks up `googleId`, but `src/models/User.js` does not define or save `googleId`. Add it as a unique provider identifier.
-- The Passport strategy creates a JWT but does not persist the user consistently with the current model. Ensure the strategy returns the saved user and issue the app token in a clearly defined callback step.
-- The configured callback is hard-coded as a relative path. Use `GOOGLE_CALLBACK_URL` and ensure it matches Google Cloud's exact redirect URI.
-- The backend expects `JWT_SECRET` and `SESSION_SECRET`; the old `project/README.md` listed different environment variables and ports. This guide's example variables match the current backend.
-- The backend enables `express-session`/`passport.session()` even though its Google route uses `{ session: false }`. Choose and configure one strategy (sessions or JWT) rather than keeping unused/conflicting setup. The current in-memory session store is not production-safe.
-- Frontend Vite development runs on port `5173`, while frontend code hard-codes that origin and the backend code hard-codes both ports. Move these URLs into environment configuration.
-- The callback places the JWT in a URL query string, and Login saves it to `localStorage`. Use a safer cookie or one-time code hand-off for production.
-- `ProtectedRoute` parses `localStorage.getItem("user")` without handling a missing or invalid value, and the login page does not fetch/store the user object expected by the admin route. Load current user state from a backend endpoint and handle parse/auth errors.
-- The API helper uses `/user`, but the backend mounts routes at `/api/user`; configure a Vite proxy or use the correct API base URL. The current `vite.config.js` does not define a proxy.
-- Restrict CORS to the frontend origin; do not use a broad default policy in a deployed app. Make sure API auth middleware sets `req.user` to a found user and returns `401` if the account no longer exists.
-- `npm start` scripts are not defined in the backend package. Use `node server.js` or add a start script.
+- `src/config/passport.js` searches for `googleId`, but `src/models/User.js` has no `googleId` field. Add and save the provider ID.
+- Passport creates a token in its verify callback, while the model doesn't store the Google ID. A cleaner split is: Passport returns the saved user; the callback route issues the app token.
+- The strategy callback is hard-coded as a relative URL. Read it from `GOOGLE_CALLBACK_URL`, then use that same exact URL in Google Cloud.
+- The server enables Express sessions and `passport.session()`, while Google auth uses `session: false`. Pick sessions or JWTs and remove/configure the unused path. The default in-memory session store is for development only.
+- The callback sends a JWT in the URL and the login page saves it in `localStorage`. Fine for seeing the redirect work; use a safer hand-off before deployment.
+- The frontend API helper calls `/user`, but Express mounts the router at `/api/user`, and Vite has no proxy configured. Align the URL or add a Vite proxy.
+- The admin route expects a `user` value in local storage, but login only stores a token. Fetch the current user and handle missing/invalid state.
+- The backend package has no `start` script. For now use `node server.js`, or add a script to `package.json`.
+- Restrict CORS to the frontend origin in deployment. The auth middleware should also return `401` when a valid token references a user that no longer exists.
 
-## Production checklist
+## A few concepts worth remembering
 
-- Use HTTPS for deployed frontend and callback URLs; keep client secrets and signing keys in a server-side secret manager.
-- Use exact, owned JavaScript origins and callback URLs; use separate credentials for local and production where appropriate.
-- Request only `openid`, `email`, and `profile` unless additional Google API access is genuinely needed.
-- Use Google's stable `sub`/Passport `profile.id` as the Google identity key, not email.
-- Validate account-linking rules and database uniqueness; do not trust client-provided email, role, or user ID.
-- Choose session or JWT auth deliberately. For sessions, use a persistent store, secure cookies, CSRF defenses, and session rotation. For JWTs, use short expiry, safe storage, verification, and a revocation/refresh plan.
-- Validate `state`/CSRF protections in the OAuth flow. Passport's OAuth strategy handles flow details; retain its protections and do not bypass the callback handler.
-- Add rate limits and safe error handling. Do not reveal secrets, raw OAuth errors, access tokens, or JWTs in logs.
-- Enforce authorization at the API, validate inputs, and use least-privilege database credentials.
-- Provide privacy/contact information and satisfy applicable consent-screen publishing and verification requirements.
-- Test sign-in success, cancellation, duplicate accounts, missing email, expired credentials, logout, and protected endpoints before release.
-
-## Troubleshooting
-
-| Symptom | Likely cause and fix |
+| Term | In plain words |
 |---|---|
-| `redirect_uri_mismatch` | Callback URL differs from Google Cloud configuration. Match scheme, host, port, path, and trailing slash exactly. |
-| `invalid_client` | Client ID/secret are wrong, missing from backend env, or belong to a different OAuth client/project. Restart the backend after env changes. |
-| `Cannot GET /auth/google` | Auth router was not mounted, route prefix differs, or backend is not running at the URL used by the frontend. |
-| Google login works but frontend does not | Check callback redirect target, Vite port, frontend route, and browser console/network errors. |
-| `MongoServerSelectionError` | MongoDB is unavailable or `MONGO_URI` is incorrect; check service/network and database access. |
-| User saved without a Google ID / duplicate user errors | Schema and Passport strategy do not agree, or provider/email uniqueness needs an account-linking policy. |
-| CORS error on API calls | Allow the exact frontend origin. For cookies, enable credentials on both server and client; wildcard origins cannot be used with credentialed requests. |
-| `401` on protected endpoints | Check token/session hand-off, `JWT_SECRET`, expiry, `Authorization: Bearer` format, and that the user still exists. |
+| OAuth 2.0 | The authorization flow used to get the browser through Google's consent and callback steps. |
+| OpenID Connect (OIDC) | The identity layer used for sign-in. `openid` asks for identity information. |
+| Client ID | Public identifier for your app at Google. |
+| Client secret | Server-only credential. Never expose it to browser code. |
+| Scope | What information or API access the app requests. Keep scopes small. |
+| Callback / redirect URI | Backend URL Google returns to after sign-in. It must match the Cloud Console entry exactly. |
+| Access token | Used to call Google APIs when the user granted those scopes; it is not your app's login token. |
+| ID token | Google's signed identity assertion. If your app handles one directly, verify signature, issuer, audience, and expiry on the server. |
+| JWT | A signed app token. Its contents are not encrypted, so don't put secrets in its claims. |
+| Session | Login state stored by the server and associated with a browser cookie. |
 
-## Concept glossary
+## Before deploying
 
-- **OAuth 2.0**: Delegated authorization protocol. In a sign-in flow, it transports the authorization response; by itself, OAuth is not an identity protocol.
-- **OpenID Connect (OIDC)**: Identity layer built on OAuth 2.0. `openid` requests an ID token and identity claims.
-- **OAuth client ID**: Public identifier for this application in Google's system.
-- **OAuth client secret**: Confidential server credential. It must never reach browser code or source control.
-- **Scope**: Permission/identity information requested. `openid email profile` is enough for basic identity; Gmail/Drive scopes grant additional API permissions.
-- **Authorization code**: Short-lived response delivered to the callback and exchanged as part of the server-side flow.
-- **Access token**: Credential for calling Google APIs for granted scopes. Keep it distinct from your application's login token.
-- **ID token**: Google-signed OIDC identity assertion. If consuming one directly, verify its signature, issuer, audience, and expiry on the server; do not merely decode it.
-- **Callback/redirect URI**: Backend endpoint to which Google returns the browser after authorization.
-- **Passport strategy**: Adapter that starts the provider flow and handles the provider callback for Express.
-- **Application user**: Your own database account and authorization state. Google authenticates identity; your app decides its own roles and access.
-- **JWT**: Signed claims your app can issue to represent an authenticated app user. A signature does not encrypt the claims.
-- **Session**: Server-managed login state referenced by a browser cookie.
+- Use HTTPS and keep credentials in server-side environment/secrets storage.
+- Use the Google subject (`profile.id` / `sub`) as the provider key, not email.
+- Decide how a Google account links to an existing password account.
+- Use a persistent session store if using sessions; set secure cookies and add CSRF protection.
+- Keep app tokens out of URLs; set sensible expiry and logout behavior.
+- Enforce roles and permissions in the backend, never from frontend state alone.
+- Ask only for the identity scopes you need. Google API scopes such as Gmail or Drive may require extra consent and verification steps.
+- Don't log secrets, tokens, authorization codes, or full profiles.
 
-## References
+## Common problems
 
-- [Google OAuth 2.0 for Web Server Applications](https://developers.google.com/identity/protocols/oauth2/web-server)
-- [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
-- [Google OpenID Connect reference](https://developers.google.com/identity/openid-connect/reference)
-- [Passport Google OAuth 2.0 strategy](https://www.passportjs.org/packages/passport-google-oauth20/)
+| What you see | Check this first |
+|---|---|
+| `redirect_uri_mismatch` | Compare callback URLs character for character: protocol, host, port, path, slash. |
+| `invalid_client` | Check that backend env values belong to the right OAuth client and restart the server after editing `.env`. |
+| `Cannot GET /auth/google` | Check that the auth router is mounted and that the frontend points at the running backend. |
+| Google works, then the UI breaks | Check the callback redirect, Vite port, React route, and browser network/console errors. |
+| `MongoServerSelectionError` | Start MongoDB or correct `MONGO_URI` and database permissions. |
+| Duplicate users or missing Google ID | Make the Passport lookup and Mongoose schema use the same provider ID and define account-linking behavior. |
+| CORS errors | Allow the exact frontend origin. Cookie requests need credentials on both sides; wildcard origins don't work with credentialed requests. |
+| API returns `401` | Check the app token/session, expiry, `JWT_SECRET`, `Bearer` header, and whether the user still exists. |
+
