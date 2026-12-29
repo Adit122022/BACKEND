@@ -1,40 +1,64 @@
+import { pool } from "../config/db.js";
 
+interface Product {
+    title: string;
+    description: string;
+    price: number;
+    stock: number;
+    images: string;
+  }
 
-export const CreateProduct = (data:any)=>{
+export const CreateProduct = async (data:Product)=>{
 try {
-    return data;
+    const result= await pool.query(
+    `INSERT INTO products (title, description, price, stock, images) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [data.title, data.description, data.price, data.stock, data.images],
+)
+    return result.rows[0];
     
 } catch (error) {
     throw error
 }
 }
-export const ReadAllProduct = ()=>{
+export const ReadAllProduct = async ()=>{
 try {
-    return "data";
+    const result = await pool.query("SELECT * FROM products");
+    return result.rows;
     
 } catch (error) {
     throw error
 }
 }
-export const ReadProduct = (id:any)=>{
+export const ReadProduct = async (id:string)=>{
 try {
-    return id;
+    const result = await pool.query("SELECT * FROM products WHERE id = $1" , [id]);
+    return result.rows[0];
     
 } catch (error) {
     throw error
 }
 }
-    export const UpdateProduct = (id:any, data:any)=>{
-    try {
-        return { id, ...data };
+export const UpdateProduct = async (id:string, data:Product)=>{
+    try { const result = await pool.query(
+        `UPDATE products SET title = COALESCE($1,title) ,
+                             description= COALESCE($2,description) ,
+                             price = COALESCE($3,price) , 
+                             stock = COALESCE($4,stock) , 
+                             images = COALESCE($5,images)
+                             WHERE id = $6 RETURNING *`,
+        [data.title, data.description, data.price, data.stock, data.images, id]
+    )
+        return result.rows[0];
         
     } catch (error) {
         throw error
     }
-    }
-export const DeleteProduct = (id:any)=>{
+    }   
+    
+export const DeleteProduct = async (id:any)=>{
 try {
-    return "Deleted";
+    const result  = await pool.query("DELETE FROM products WHERE id = $1  RETURNING *" , [id])
+    return result.rows[0];
     
 } catch (error) {
     throw error

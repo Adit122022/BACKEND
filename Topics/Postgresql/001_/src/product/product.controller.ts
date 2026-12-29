@@ -25,6 +25,9 @@ productRouter.get("/", async (_req, res) => {
 productRouter.get("/:id", async (req, res) => {
   try {
     const product = await ReadProduct(req.params.id);
+
+    if(!product) throw new Error("Product not Found ");
+
     res.json({ message: "Product retrieved successfully!", product });
   } catch (err) {
     if (err instanceof Error) res.status(500).json({ message: err.message });
@@ -34,6 +37,7 @@ productRouter.get("/:id", async (req, res) => {
 productRouter.put("/:id", async (req, res) => {
   try {
     const product = await UpdateProduct(req.params.id, req.body);
+    if(!product) throw new Error("Product not Found ");
     res.json({ message: "Product updated successfully!", product });
   } catch (err) {
     if (err instanceof Error) res.status(500).json({ message: err.message });
@@ -42,7 +46,8 @@ productRouter.put("/:id", async (req, res) => {
 
 productRouter.delete("/:id", async(req, res) => {
   try{
-    await DeleteProduct(req.params.id);
+   const product = await DeleteProduct(req.params.id);
+    if(!product) throw new Error("Product not Found ");
     res.json({ message: "Product deleted successfully!" });
   } catch (err) {
     if (err instanceof Error) res.status(500).json({ message: err.message });
