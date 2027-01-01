@@ -5,7 +5,7 @@ import morgan from 'morgan'
 const app = express();
 app.use(express.json());
 app.use(express.urlencoded({extended:true}));
-app.use(morgan("dev", {skip: (_req, res) => res.statusCode < 400,}));
+app.use(morgan("dev"));
 
 
 
@@ -24,7 +24,6 @@ const port = Number(process.env.PORT ?? 3000);
 app.listen(port, async() =>{
     try{
        const result = await pool.query("SELECT 1 ");
-       console.log(result.rows);
         console.log(`Server is running on port ${port}`);
         console.log(`POSTGRESQL Database Connected ✅`);
 
