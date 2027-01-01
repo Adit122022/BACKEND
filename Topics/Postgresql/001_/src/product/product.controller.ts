@@ -1,5 +1,5 @@
 import Router from "express";
-import { CreateProduct,DeleteProduct, ReadAllProduct, ReadProduct, UpdateProduct } from "./product.service.js";
+import { CreateProduct,DeleteProduct, FetchAllProducts, ReadAllProductWithPagination, ReadProduct, UpdateProduct } from "./product.service.js";
 
 export const productRouter = Router();
 
@@ -11,19 +11,42 @@ productRouter.post("/", async (req, res) => {
     if(err instanceof Error) res.status(500).json({ message: err.message });
   }
 });
+productRouter.get("/all", async(_req, res)=>{
+  try{
+    const products = await FetchAllProducts();
+    res.json({message : "Products retrieved successfully!" , products});
+  }catch(err){
+    if(err instanceof Error) res.status(500).json({message:err.message});
+  }
+})
 
-
-productRouter.get("/", async (_req, res) => {
+// Limit and  Offset Pagination
+productRouter.get("/", async (req, res) => {
   try {
-    const limit = (Number(_req.query.limit) || 10);
-    const page = (Number(_req.query.page) || 1);
+    const limit = (Number(req.query.limit) || 10);
+    const page = (Number(req.query.page) || 1);
      const offset = (page-1)*limit ;
-    const products = await ReadAllProduct(limit, offset);
+    const products = await ReadAllProductWithPagination(limit, offset);
     res.json({ message: "Products retrieved successfully!", products });
   } catch (err) {
     if (err instanceof Error) res.status(500).json({ message: err.message });
   }
 });
+
+
+// Fetch on the basis of Category 
+productRrouter.get("/category/:category" , async(req,res)=>{
+  try{
+    const category = req.params.category;
+    const limit = (Number(req.query.limit) || 10);
+    const page = (Number(req.query.page) || 1);
+    const offset = (page-1)*limit ;
+    const products = await ReadAllProductsWithCategory(category, limit, offset);
+    res.json({ message: "Products retrieved successfully!", products });
+  } catch (err) {
+    if (err instanceof Error) res.status(500).json({ message: err.message });
+  }
+})
 
 productRouter.get("/:id", async (req, res) => {
   try {
