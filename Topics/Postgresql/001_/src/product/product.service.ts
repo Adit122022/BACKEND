@@ -24,10 +24,9 @@ export const ReadAllProduct = async (limit: number, offset: number) => {
 try {
     const result = await pool.query(`
         SELECT * FROM products 
-        ORDER BY created_at DESC
+        ORDER BY id ASC
         OFFSET $1 LIMIT $2` ,
-         [offset , limit]
-        );
+         [offset , limit]);
     return result.rows;
     
 } catch (error) {
