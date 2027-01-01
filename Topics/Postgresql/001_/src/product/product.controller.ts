@@ -15,7 +15,10 @@ productRouter.post("/", async (req, res) => {
 
 productRouter.get("/", async (_req, res) => {
   try {
-    const products = await ReadAllProduct();
+    const limit = (Number(_req.query.limit) || 10);
+    const page = (Number(_req.query.page) || 1);
+     const offset = (page-1)*limit ;
+    const products = await ReadAllProduct(limit, offset);
     res.json({ message: "Products retrieved successfully!", products });
   } catch (err) {
     if (err instanceof Error) res.status(500).json({ message: err.message });

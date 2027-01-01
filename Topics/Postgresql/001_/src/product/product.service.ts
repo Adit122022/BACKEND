@@ -20,9 +20,14 @@ try {
     throw error
 }
 }
-export const ReadAllProduct = async ()=>{
+export const ReadAllProduct = async (limit: number, offset: number) => {
 try {
-    const result = await pool.query("SELECT * FROM products");
+    const result = await pool.query(`
+        SELECT * FROM products 
+        ORDER BY created_at DESC
+        OFFSET $1 LIMIT $2` ,
+         [offset , limit]
+        );
     return result.rows;
     
 } catch (error) {
